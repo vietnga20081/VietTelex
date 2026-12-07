@@ -8,9 +8,9 @@ Trang Tổng quan (Dashboard) của VietTelex theo Mục 5.1 Master Prompt:
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -63,6 +63,8 @@ class _InfoStatCard(QFrame):
 
 class DashboardPage(QWidget):
     """Trang tổng quan điều khiển nhanh và tra cứu quy tắc Telex."""
+
+    open_command_palette_clicked = Signal()
 
     def __init__(self, controller: AppController, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -143,6 +145,27 @@ class DashboardPage(QWidget):
         hero_layout.addLayout(right_col, 0)
         layout.addWidget(self.hero_card)
 
+        # --- 1b. Thanh Truy cập nhanh & Chế độ làm việc (Command Palette, Game Mode, Focus Mode) ---
+        quick_bar = QHBoxLayout()
+        quick_bar.setSpacing(6)
+
+        self.btn_open_palette = QPushButton("Bảng lệnh (Ctrl+Shift+Space)")
+        self.btn_open_palette.setObjectName("SecondaryButton")
+        self.btn_open_palette.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.btn_quick_game = QPushButton("Game Mode: TẮT")
+        self.btn_quick_game.setObjectName("SecondaryButton")
+        self.btn_quick_game.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.btn_quick_focus = QPushButton("Focus Mode: TẮT")
+        self.btn_quick_focus.setObjectName("SecondaryButton")
+        self.btn_quick_focus.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        quick_bar.addWidget(self.btn_open_palette, 1)
+        quick_bar.addWidget(self.btn_quick_game, 0)
+        quick_bar.addWidget(self.btn_quick_focus, 0)
+        layout.addLayout(quick_bar)
+
         # --- 2. Lưới 4 Thẻ thông tin ---
         cards_title = QLabel("Thông tin hoạt động")
         cards_title.setProperty("sectionTitle", True)
@@ -213,15 +236,36 @@ class DashboardPage(QWidget):
     def _connect_signals(self) -> None:
         self.toggle_btn.clicked.connect(lambda: self.controller.toggle_ime(notify=True))
         self.master_switch.toggled.connect(lambda checked: self.controller.set_ime_enabled(checked, notify=True))
+        self.btn_open_palette.clicked.connect(self.open_command_palette_clicked.emit)
+        self.btn_quick_game.clicked.connect(self._toggle_game_mode_quick)
+        self.btn_quick_focus.clicked.connect(self._toggle_focus_mode_quick)
+
         self.controller.ime_state_changed.connect(self._update_ime_visuals)
         self.controller.config_changed.connect(self._on_config_changed)
         self.controller.diagnostics_updated.connect(self.refresh_from_snapshot)
+        self._sync_mode_buttons(self.controller.config)
+
+    def _toggle_game_mode_quick(self) -> None:
+        cfg = self.controller.config
+        cfg.game_mode_enabled = not cfg.game_mode_enabled
+        self.controller.update_config(cfg)
+
+    def _toggle_focus_mode_quick(self) -> None:
+        cfg = self.controller.config
+        cfg.focus_mode_enabled = not cfg.focus_mode_enabled
+        self.controller.update_config(cfg)
+
+    def _sync_mode_buttons(self, cfg: AppConfig) -> None:
+        self.btn_open_palette.setText(f"Bảng lệnh ({cfg.command_palette_hotkey or 'Command Palette'})")
+        self.btn_quick_game.setText("Game Mode: BẬT" if cfg.game_mode_enabled else "Game Mode: TẮT")
+        self.btn_quick_focus.setText("Focus Mode: BẬT" if cfg.focus_mode_enabled else "Focus Mode: TẮT")
 
     def _format_hotkey_display(self, raw_hotkey: str) -> str:
         return " + ".join(p.strip() for p in raw_hotkey.split("+") if p.strip())
 
     def _on_config_changed(self, cfg: AppConfig) -> None:
         self.hotkey_pill.setText(self._format_hotkey_display(cfg.toggle_hotkey))
+        self._sync_mode_buttons(cfg)
 
     def _update_ime_visuals(self, enabled: bool) -> None:
         self.master_switch.setCheckedSilent(enabled)

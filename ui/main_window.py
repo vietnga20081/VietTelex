@@ -11,7 +11,7 @@ Thiết kế theo Windows 11 Fluent Design kết hợp SaaS Desktop hiện đạ
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QMouseEvent
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -89,6 +90,15 @@ class MainWindow(QMainWindow):
         self.theme_manager = theme_manager
         self._on_close_to_tray = on_close_to_tray
         self._force_quit = False
+        self._lazy_factories: Dict[int, Callable[[], QWidget]] = {}
+        self._lazy_containers: Dict[int, QWidget] = {}
+        self._realized_pages: Dict[int, QWidget] = {}
+        self._dynamic_nav_meta: Dict[int, Tuple[QPushButton, str]] = {}
+        self._page_keys: Dict[str, int] = {
+            "dashboard": self.PAGE_DASHBOARD,
+            "settings": self.PAGE_SETTINGS,
+            "diagnostics": self.PAGE_DIAGNOSTICS,
+        }
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowIcon(create_app_icon(active=self.controller.ime_enabled))
@@ -179,21 +189,38 @@ class MainWindow(QMainWindow):
         self.side_nav.setObjectName("SideNav")
         self.side_nav.setFixedWidth(156)
         nav_lay = QVBoxLayout(self.side_nav)
-        nav_lay.setContentsMargins(8, 12, 8, 12)
+        nav_lay.setContentsMargins(6, 10, 6, 10)
         nav_lay.setSpacing(4)
 
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
 
+        # Vùng cuộn gọn cho thanh điều hướng (sẵn sàng mở rộng các trang VietTelex 2.0)
+        nav_scroll = QScrollArea(self.side_nav)
+        nav_scroll.setWidgetResizable(True)
+        nav_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        nav_scroll_widget = QWidget()
+        nav_items_lay = QVBoxLayout(nav_scroll_widget)
+        nav_items_lay.setContentsMargins(2, 0, 2, 0)
+        nav_items_lay.setSpacing(3)
+
         self.btn_nav_dashboard = self._make_nav_button("Tổng quan", self.PAGE_DASHBOARD)
+        self.feature_nav_layout = QVBoxLayout()
+        self.feature_nav_layout.setContentsMargins(0, 0, 0, 0)
+        self.feature_nav_layout.setSpacing(3)
         self.btn_nav_settings = self._make_nav_button("Cài đặt", self.PAGE_SETTINGS)
         self.btn_nav_diagnostics = self._make_nav_button("Chẩn đoán", self.PAGE_DIAGNOSTICS)
         self.btn_nav_dashboard.setChecked(True)
 
-        nav_lay.addWidget(self.btn_nav_dashboard)
-        nav_lay.addWidget(self.btn_nav_settings)
-        nav_lay.addWidget(self.btn_nav_diagnostics)
-        nav_lay.addStretch(1)
+        nav_items_lay.addWidget(self.btn_nav_dashboard)
+        nav_items_lay.addLayout(self.feature_nav_layout)
+        nav_items_lay.addWidget(self.btn_nav_settings)
+        nav_items_lay.addWidget(self.btn_nav_diagnostics)
+        nav_items_lay.addStretch(1)
+
+        nav_scroll.setWidget(nav_scroll_widget)
+        nav_lay.addWidget(nav_scroll, 1)
 
         self.sidebar_footer = QLabel(f"Kiểu gõ: Telex\nBật/Tắt: {self.controller.config.toggle_hotkey}")
         self.sidebar_footer.setProperty("muted", True)
@@ -239,8 +266,58 @@ class MainWindow(QMainWindow):
         self.controller.notification_requested.connect(self.show_inline_toast)
         self.theme_manager.effective_theme_changed.connect(lambda _t: self._refresh_nav_icons())
 
+    def register_lazy_page(
+        self,
+        page_key: str,
+        title: str,
+        icon_kind: str,
+        factory: Callable[[], QWidget],
+    ) -> int:
+        """
+        Đăng ký một trang chức năng mới theo cơ chế Lazy Loading:
+        Widget thực sự chỉ được khởi tạo lần đầu tiên khi người dùng mở trang đó,
+        giữ nguyên toàn bộ chỉ số stack cũ và tiết kiệm bộ nhớ RAM khi chạy nền.
+        """
+        container = QWidget(self)
+        container_lay = QVBoxLayout(container)
+        container_lay.setContentsMargins(0, 0, 0, 0)
+        container_lay.setSpacing(0)
+
+        page_index = self.stack.addWidget(container)
+        btn = self._make_nav_button(title, page_index)
+        self.feature_nav_layout.addWidget(btn)
+
+        self._lazy_factories[page_index] = factory
+        self._lazy_containers[page_index] = container
+        self._dynamic_nav_meta[page_index] = (btn, icon_kind)
+        self._page_keys[page_key] = page_index
+        self._refresh_nav_icons()
+        return page_index
+
+    def is_page_realized(self, page_index: int) -> bool:
+        if page_index in (self.PAGE_DASHBOARD, self.PAGE_SETTINGS, self.PAGE_DIAGNOSTICS):
+            return True
+        return page_index in self._realized_pages
+
+    def get_realized_page(self, page_index: int) -> Optional[QWidget]:
+        return self._realized_pages.get(page_index)
+
+    def switch_to_key(self, page_key: str) -> bool:
+        idx = self._page_keys.get(page_key)
+        if idx is None:
+            return False
+        self.switch_page(idx)
+        return True
+
     def switch_page(self, index: int) -> None:
         if 0 <= index < self.stack.count():
+            if index in self._lazy_factories:
+                factory = self._lazy_factories.pop(index)
+                container = self._lazy_containers[index]
+                real_page = factory()
+                container.layout().addWidget(real_page)
+                self._realized_pages[index] = real_page
+
             self.stack.setCurrentIndex(index)
             btn = self.nav_group.button(index)
             if btn is not None and not btn.isChecked():
@@ -265,6 +342,10 @@ class MainWindow(QMainWindow):
         self.btn_nav_diagnostics.setIcon(
             create_nav_icon("diagnostics", active_col if cur == self.PAGE_DIAGNOSTICS else normal_col)
         )
+        for dyn_idx, (dyn_btn, icon_kind) in self._dynamic_nav_meta.items():
+            dyn_btn.setIcon(
+                create_nav_icon(icon_kind, active_col if cur == dyn_idx else normal_col)
+            )
         self.btn_minimize.setIcon(create_nav_icon("minimize", win_col, size=16))
         self.btn_close.setIcon(create_nav_icon("close", win_col, size=16))
 

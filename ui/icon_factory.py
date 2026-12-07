@@ -102,6 +102,45 @@ def create_nav_icon(kind: str, color_hex: str = "#64748B", size: int = 20) -> QI
         path.lineTo(13.8, mid)
         path.lineTo(size - 2.5, mid)
         painter.drawPath(path)
+    elif kind == "smart_text":
+        # Tia chớp / Gõ tắt thông minh
+        path = QPainterPath()
+        path.moveTo(11.5, 2.5)
+        path.lineTo(5.0, 11.0)
+        path.lineTo(10.0, 11.0)
+        path.lineTo(8.5, size - 2.5)
+        path.lineTo(15.0, 9.0)
+        path.lineTo(10.0, 9.0)
+        path.closeSubpath()
+        painter.drawPath(path)
+    elif kind == "clipboard":
+        # Bảng kẹp giấy Clipboard
+        painter.drawRoundedRect(QRectF(4.5, 4.5, size - 9.0, size - 7.0), 2.0, 2.0)
+        painter.drawRoundedRect(QRectF(7.5, 2.5, size - 15.0, 3.2), 1.2, 1.2)
+        painter.drawLine(QPointF(7.0, 9.5), QPointF(size - 7.0, 9.5))
+        painter.drawLine(QPointF(7.0, 13.0), QPointF(size - 8.5, 13.0))
+    elif kind == "profiles":
+        # Cửa sổ ứng dụng phân lớp (App Profiles)
+        painter.drawRoundedRect(QRectF(3.0, 4.0, size - 6.0, size - 8.0), 2.2, 2.2)
+        painter.drawLine(QPointF(3.0, 8.0), QPointF(size - 3.0, 8.0))
+        painter.drawEllipse(QPointF(6.0, 6.0), 0.7, 0.7)
+        painter.drawEllipse(QPointF(9.0, 6.0), 0.7, 0.7)
+    elif kind == "assistant":
+        # Cây bút / Trợ lý biên tập văn bản
+        path = QPainterPath()
+        path.moveTo(4.0, size - 4.0)
+        path.lineTo(7.5, size - 4.8)
+        path.lineTo(15.5, 6.8)
+        path.lineTo(13.2, 4.5)
+        path.lineTo(5.2, 12.5)
+        path.closeSubpath()
+        painter.drawPath(path)
+    elif kind == "analytics":
+        # Biểu đồ cột thống kê năng suất
+        painter.drawLine(QPointF(3.5, size - 3.5), QPointF(size - 3.5, size - 3.5))
+        painter.drawRoundedRect(QRectF(5.0, 10.5, 2.5, size - 14.0), 0.8, 0.8)
+        painter.drawRoundedRect(QRectF(9.0, 6.5, 2.5, size - 10.0), 0.8, 0.8)
+        painter.drawRoundedRect(QRectF(13.0, 4.0, 2.5, size - 7.5), 0.8, 0.8)
     elif kind == "minimize":
         painter.drawLine(QPointF(4, size / 2), QPointF(size - 4, size / 2))
     elif kind == "close":

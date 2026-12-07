@@ -26,6 +26,7 @@ import sys
 import zipfile
 
 from installer import PAYLOAD_ARCHIVE_NAME, stop_running_viettelex
+from viettelex_app import APP_VERSION
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 ICON_PATH = PROJECT_ROOT / "assets" / "icons" / "viettelex.ico"
@@ -100,6 +101,26 @@ def create_payload_zip(bundle_dir: Path, output_zip: Path) -> Path:
     size_mb = output_zip.stat().st_size / (1024 * 1024)
     print(f"[Build] Đã đóng gói dữ liệu nén: {output_zip} ({size_mb:.2f} MB)")
     return output_zip
+
+
+def create_portable_package_zip(bundle_dir: Path, dist_dir: Path) -> Path:
+    """Đóng gói bản Portable hoàn chỉnh `dist/VietTelex_<version>_Portable.zip` kèm `portable.flag`."""
+    portable_zip = dist_dir / f"VietTelex_{APP_VERSION}_Portable.zip"
+    if portable_zip.exists():
+        portable_zip.unlink()
+
+    with zipfile.ZipFile(portable_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for item in bundle_dir.rglob("*"):
+            rel = item.relative_to(bundle_dir)
+            if rel.parts[0] in ("data",):
+                continue
+            if item.is_file():
+                zf.write(item, arcname=str(Path("VietTelex") / rel))
+        zf.writestr("VietTelex/portable.flag", "portable=1\n")
+
+    size_mb = portable_zip.stat().st_size / (1024 * 1024)
+    print(f"[Build] Đã tạo gói Portable: {portable_zip} ({size_mb:.2f} MB)")
+    return portable_zip
 
 
 def build_installer_exe(payload_zip: Path, dist_dir: Path, work_dir: Path) -> int:
@@ -184,6 +205,10 @@ def run_build(onefile_app: bool = False, make_portable: bool = False, build_inst
         "--hidden-import",
         "telex_engine",
         "--hidden-import",
+        "sqlite3",
+        "--hidden-import",
+        "_sqlite3",
+        "--hidden-import",
         "pynput.keyboard._win32",
         "--hidden-import",
         "pynput.mouse._win32",
@@ -222,6 +247,7 @@ def run_build(onefile_app: bool = False, make_portable: bool = False, build_inst
             rc = build_installer_exe(payload_zip, dist_dir, work_dir)
             if rc != 0:
                 return rc
+            create_portable_package_zip(bundle_dir, dist_dir)
 
         if make_portable:
             (bundle_dir / "portable.flag").write_text("portable=1\n", encoding="utf-8")

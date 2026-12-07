@@ -37,6 +37,10 @@ class KeyboardServiceProtocol(Protocol):
 
     def set_enabled(self, enabled: bool) -> None: ...
 
+    def set_profile_ime_override(self, override: Optional[bool]) -> None: ...
+
+    def set_game_mode(self, active: bool) -> None: ...
+
     def update_hotkeys(self, toggle_hotkey: str, quit_hotkey: str) -> None: ...
 
     def start(self) -> bool: ...
@@ -69,6 +73,7 @@ class DiagnosticsSnapshot:
     log_dir: str
     counters: DiagnosticCounters
     recent_logs: List[str]
+    services_summary: str = ""
 
 
 def format_duration(seconds: int) -> str:
@@ -115,6 +120,8 @@ class AppController(QObject):
                 self.config_service.save(self._config)
 
         self._ime_enabled: bool = self._config.ime_enabled
+        self._runtime_ime_override: Optional[bool] = None
+        self._active_profile_label: str = ""
         self._engine_cls, self._engine_status = resolve_telex_buffer_class()
         if self._engine_cls is None:
             self.logging_service.warning(
@@ -147,25 +154,65 @@ class AppController(QObject):
 
     @property
     def ime_enabled(self) -> bool:
+        if self._runtime_ime_override is not None:
+            return self._runtime_ime_override
         return self._ime_enabled
+
+    @property
+    def user_ime_enabled(self) -> bool:
+        return self._ime_enabled
+
+    @property
+    def active_profile_label(self) -> str:
+        return self._active_profile_label
 
     def attach_keyboard_service(self, service: Optional[KeyboardServiceProtocol]) -> None:
         self._keyboard_service = service
         if service is not None:
             service.set_enabled(self._ime_enabled)
+            if hasattr(service, "set_profile_ime_override"):
+                service.set_profile_ime_override(self._runtime_ime_override)
+            if hasattr(service, "set_game_mode"):
+                service.set_game_mode(self._config.game_mode_enabled)
         self.refresh_diagnostics()
 
     # ------------------------------------------------------------------
-    # Thao tác Bật / Tắt bộ gõ
+    # Thao tác Bật / Tắt bộ gõ & Ghi đè tạm thời theo App Profile
     # ------------------------------------------------------------------
+
+    def set_runtime_ime_override(self, override: Optional[bool], profile_label: str = "") -> None:
+        """
+        Áp dụng trạng thái bộ gõ tạm thời theo App Profile mà KHÔNG ghi đè `settings.json`
+        và KHÔNG bắn thông báo Toast gây phiền nhiễu khi người dùng Alt+Tab.
+        """
+        prev_effective = self.ime_enabled
+        self._runtime_ime_override = None if override is None else bool(override)
+        self._active_profile_label = profile_label if override is not None else ""
+
+        if self._keyboard_service is not None and hasattr(
+            self._keyboard_service, "set_profile_ime_override"
+        ):
+            self._keyboard_service.set_profile_ime_override(self._runtime_ime_override)
+
+        cur_effective = self.ime_enabled
+        if cur_effective != prev_effective:
+            self.ime_state_changed.emit(cur_effective)
+        self.refresh_diagnostics()
 
     def set_ime_enabled(self, enabled: bool, notify: bool = True) -> None:
         enabled = bool(enabled)
-        if self._ime_enabled == enabled:
+        prev_effective = self.ime_enabled
+        # Người dùng chủ động bấm chuyển đổi -> xóa ghi đè tạm thời ở phiên cửa sổ hiện tại
+        self._runtime_ime_override = None
+        self._active_profile_label = ""
+
+        if self._ime_enabled == enabled and prev_effective == enabled:
             return
 
         self._ime_enabled = enabled
         if self._keyboard_service is not None:
+            if hasattr(self._keyboard_service, "set_profile_ime_override"):
+                self._keyboard_service.set_profile_ime_override(None)
             self._keyboard_service.set_enabled(enabled)
 
         cfg = self.config_service.config
@@ -178,7 +225,8 @@ class AppController(QObject):
         self.logging_service.info(f"Chuyển trạng thái bộ gõ: ĐANG {state_label}.")
         self.ime_state_changed.emit(enabled)
 
-        if notify and cfg.notify_on_toggle:
+        # Tôn trọng Focus Mode: tạm ngưng hiển thị thông báo nổi khi đang tập trung
+        if notify and cfg.notify_on_toggle and not cfg.focus_mode_enabled:
             self.notification_requested.emit(
                 APP_NAME,
                 f"Bộ gõ tiếng Việt hiện đang {state_label}.",
@@ -187,8 +235,8 @@ class AppController(QObject):
         self.refresh_diagnostics()
 
     def toggle_ime(self, notify: bool = True) -> bool:
-        self.set_ime_enabled(not self._ime_enabled, notify=notify)
-        return self._ime_enabled
+        self.set_ime_enabled(not self.ime_enabled, notify=notify)
+        return self.ime_enabled
 
     # ------------------------------------------------------------------
     # Quản lý Cài đặt & Theme
@@ -227,6 +275,9 @@ class AppController(QObject):
             if self._keyboard_service is not None:
                 self._keyboard_service.set_enabled(self._ime_enabled)
             self.ime_state_changed.emit(self._ime_enabled)
+
+        if self._keyboard_service is not None and hasattr(self._keyboard_service, "set_game_mode"):
+            self._keyboard_service.set_game_mode(saved.game_mode_enabled)
 
         if saved.theme != prev_config.theme:
             self.logging_service.info(f"Đổi giao diện sang chế độ: {saved.theme}.")
@@ -292,6 +343,17 @@ class AppController(QObject):
             else f"Python {platform.python_version()} ({platform.architecture()[0]})"
         )
 
+        svc_parts = [
+            f"SmartText={'BẬT' if cfg.smart_text_enabled else 'TẮT'}",
+            f"Clipboard={'BẬT' if cfg.clipboard_enabled else 'TẮT(Opt-in)'}",
+            f"Profiles={'BẬT' if cfg.app_profiles_enabled else 'TẮT'}",
+        ]
+        if cfg.game_mode_enabled:
+            svc_parts.append("GameMode=BẬT")
+        if cfg.focus_mode_enabled:
+            svc_parts.append("FocusMode=BẬT")
+        services_summary = " · ".join(svc_parts)
+
         return DiagnosticsSnapshot(
             app_name=APP_NAME,
             app_version=APP_VERSION,
@@ -300,7 +362,7 @@ class AppController(QObject):
             os_info=f"{platform.system()} {platform.release()} ({platform.version()})",
             started_at=self._started_dt.strftime("%Y-%m-%d %H:%M:%S"),
             uptime_text=format_duration(uptime_secs),
-            ime_enabled=self._ime_enabled,
+            ime_enabled=self.ime_enabled,
             input_mode=cfg.input_mode,
             engine_status=self._engine_status,
             engine_ready=engine_ready,
@@ -314,6 +376,7 @@ class AppController(QObject):
             log_dir=str(self.logging_service.log_dir),
             counters=self.logging_service.get_counters(),
             recent_logs=self.logging_service.get_recent_entries(limit=150),
+            services_summary=services_summary,
         )
 
     def refresh_diagnostics(self) -> DiagnosticsSnapshot:
@@ -338,6 +401,7 @@ class AppController(QObject):
             f"Trạng thái bộ gõ   : {'ĐANG BẬT' if snap.ime_enabled else 'ĐANG TẮT'} ({snap.input_mode})",
             f"Telex Engine       : {snap.engine_status}",
             f"Keyboard Listener  : {snap.listener_status}",
+            f"Dịch vụ 2.0        : {snap.services_summary}",
             f"Chế độ chạy nền    : {snap.background_mode_status}",
             f"Khởi động Windows  : {'Đang bật' if snap.startup_enabled else 'Đang tắt'}",
             f"Phím tắt Bật/Tắt   : {snap.toggle_hotkey}",

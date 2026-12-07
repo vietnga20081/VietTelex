@@ -11,7 +11,10 @@ Tuân thủ Mục 7 & Mục 11 Master Prompt:
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
+
+if TYPE_CHECKING:
+    from viettelex_app.feature_coordinator import FeatureCoordinator
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -97,6 +100,7 @@ class LifecycleManager(QObject):
         main_window: MainWindow,
         logging_service: LoggingService,
         instance_guard: Optional[SingleInstanceGuard] = None,
+        feature_coordinator: Optional["FeatureCoordinator"] = None,
         keyboard_service_factory: Optional[Callable[..., KeyboardService]] = None,
         enable_keyboard_hook: bool = True,
         parent: Optional[QObject] = None,
@@ -107,6 +111,7 @@ class LifecycleManager(QObject):
         self.main_window = main_window
         self.logging_service = logging_service
         self.instance_guard = instance_guard
+        self.feature_coordinator = feature_coordinator
         self._enable_keyboard_hook = enable_keyboard_hook
         self._shutting_down = False
 
@@ -126,7 +131,7 @@ class LifecycleManager(QObject):
 
         factory = keyboard_service_factory or KeyboardService
         cfg = self.controller.config
-        self.keyboard_service: KeyboardService = factory(
+        kb_kwargs = dict(
             logging_service=self.logging_service,
             toggle_hotkey=cfg.toggle_hotkey,
             quit_hotkey=cfg.quit_hotkey,
@@ -135,6 +140,15 @@ class LifecycleManager(QObject):
             on_quit_requested=self._bridge.quit_signal.emit,
             on_status_changed=self._bridge.status_signal.emit,
         )
+        if self.feature_coordinator is not None and keyboard_service_factory is None:
+            kb_kwargs["input_state_manager"] = self.feature_coordinator.input_state
+            kb_kwargs["on_word_boundary_committed"] = self.feature_coordinator.on_hook_word_boundary
+            kb_kwargs["on_instant_token_updated"] = self.feature_coordinator.on_hook_instant_token
+            kb_kwargs["on_ime_transform"] = self.feature_coordinator.on_hook_ime_transform
+
+        self.keyboard_service: KeyboardService = factory(**kb_kwargs)
+        if self.feature_coordinator is not None:
+            self.feature_coordinator.bind_keyboard_service(self.keyboard_service)
 
         self.tray_service = SystemTrayService(
             controller=self.controller,
@@ -207,6 +221,8 @@ class LifecycleManager(QObject):
 
         self.main_window.set_close_to_tray_handler(None)
         self.main_window.request_force_quit()
+        if self.feature_coordinator is not None:
+            self.feature_coordinator.shutdown()
         self.controller.shutdown()
         self.app.quit()
         return stopped_cleanly

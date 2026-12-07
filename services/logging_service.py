@@ -71,7 +71,7 @@ class PrivacyRedactionFilter(logging.Filter):
     """
 
     _SENSITIVE_PATTERN = re.compile(
-        r"(insert_text|typed_text|raw_input|keystroke)\s*=\s*['\"].*?['\"]",
+        r"(insert_text|typed_text|raw_input|keystroke|snippet_body|clipboard_text|assistant_input|expanded_text)\s*=\s*['\"].*?['\"]",
         re.IGNORECASE,
     )
 

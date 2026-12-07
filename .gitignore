@@ -9,10 +9,14 @@ build/
 dist/
 *.spec
 
-# Runtime local data / logs / backups
+# Runtime local data / logs / backups / sqlite
 data/
 logs/
 config/
+storage/
+*.db
+*.db-wal
+*.db-shm
 *.log
 *.log.*
 *.bak

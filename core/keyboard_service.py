@@ -24,11 +24,12 @@ from ctypes import wintypes
 import queue
 import sys
 import threading
-from typing import Callable, FrozenSet, Optional, Set, Tuple
+from typing import Callable, Dict, FrozenSet, Optional, Set, Tuple
 
 from pynput import keyboard
 
 from core.engine_loader import resolve_telex_buffer_class
+from core.input_state_manager import InputStateManager
 from services.config_service import normalize_hotkey
 from services.logging_service import LoggingService
 
@@ -238,45 +239,107 @@ def win32_send_backspaces_and_unicode(backspaces: int, text: str) -> bool:
         )
 
     if text:
-        # Mã hóa UTF-16LE để hỗ trợ cả ký tự BMP lẫn surrogate pairs
-        utf16_bytes = text.encode("utf-16-le")
-        code_units = [
-            int.from_bytes(utf16_bytes[i : i + 2], "little")
-            for i in range(0, len(utf16_bytes), 2)
-        ]
-        for unit in code_units:
-            events.append(
-                _INPUT(
-                    type=INPUT_KEYBOARD,
-                    union=_INPUT_UNION(
-                        ki=_KEYBDINPUT(
-                            wVk=0,
-                            wScan=unit,
-                            dwFlags=KEYEVENTF_UNICODE,
-                            time=0,
-                            dwExtraInfo=VIETTELEX_EXTRA_INFO,
+        normalized_text = text.replace("\r\n", "\n").replace("\r", "\n")
+        segments = normalized_text.split("\n")
+        for seg_idx, segment in enumerate(segments):
+            if seg_idx > 0:
+                # Dùng Shift+Enter cho xuống dòng nhiều dòng để không vô tình nhấn Gửi trong ứng dụng chat
+                for vk, flg in (
+                    (VK_SHIFT, 0),
+                    (VK_RETURN, 0),
+                    (VK_RETURN, KEYEVENTF_KEYUP),
+                    (VK_SHIFT, KEYEVENTF_KEYUP),
+                ):
+                    events.append(
+                        _INPUT(
+                            type=INPUT_KEYBOARD,
+                            union=_INPUT_UNION(
+                                ki=_KEYBDINPUT(
+                                    wVk=vk,
+                                    wScan=0,
+                                    dwFlags=flg,
+                                    time=0,
+                                    dwExtraInfo=VIETTELEX_EXTRA_INFO,
+                                )
+                            ),
                         )
-                    ),
-                )
-            )
-            events.append(
-                _INPUT(
-                    type=INPUT_KEYBOARD,
-                    union=_INPUT_UNION(
-                        ki=_KEYBDINPUT(
-                            wVk=0,
-                            wScan=unit,
-                            dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                            time=0,
-                            dwExtraInfo=VIETTELEX_EXTRA_INFO,
+                    )
+
+            if segment:
+                utf16_bytes = segment.encode("utf-16-le")
+                code_units = [
+                    int.from_bytes(utf16_bytes[i : i + 2], "little")
+                    for i in range(0, len(utf16_bytes), 2)
+                ]
+                for unit in code_units:
+                    events.append(
+                        _INPUT(
+                            type=INPUT_KEYBOARD,
+                            union=_INPUT_UNION(
+                                ki=_KEYBDINPUT(
+                                    wVk=0,
+                                    wScan=unit,
+                                    dwFlags=KEYEVENTF_UNICODE,
+                                    time=0,
+                                    dwExtraInfo=VIETTELEX_EXTRA_INFO,
+                                )
+                            ),
                         )
-                    ),
-                )
-            )
+                    )
+                    events.append(
+                        _INPUT(
+                            type=INPUT_KEYBOARD,
+                            union=_INPUT_UNION(
+                                ki=_KEYBDINPUT(
+                                    wVk=0,
+                                    wScan=unit,
+                                    dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                    time=0,
+                                    dwExtraInfo=VIETTELEX_EXTRA_INFO,
+                                )
+                            ),
+                        )
+                    )
 
     if not events:
         return True
 
+    arr_type = _INPUT * len(events)
+    input_array = arr_type(*events)
+    sent = ctypes.windll.user32.SendInput(
+        len(events),
+        ctypes.byref(input_array),
+        ctypes.sizeof(_INPUT),
+    )
+    return int(sent) == len(events)
+
+
+def win32_send_ctrl_v() -> bool:
+    """Phát tổ hợp `Ctrl+V` nguyên tử có gắn nhãn `VIETTELEX_EXTRA_INFO` để dán nhanh văn bản dài."""
+    if sys.platform != "win32":
+        return False
+
+    seq = (
+        (VK_CONTROL, 0),
+        (ord("V"), 0),
+        (ord("V"), KEYEVENTF_KEYUP),
+        (VK_CONTROL, KEYEVENTF_KEYUP),
+    )
+    events = [
+        _INPUT(
+            type=INPUT_KEYBOARD,
+            union=_INPUT_UNION(
+                ki=_KEYBDINPUT(
+                    wVk=vk,
+                    wScan=0,
+                    dwFlags=flg,
+                    time=0,
+                    dwExtraInfo=VIETTELEX_EXTRA_INFO,
+                )
+            ),
+        )
+        for vk, flg in seq
+    ]
     arr_type = _INPUT * len(events)
     input_array = arr_type(*events)
     sent = ctypes.windll.user32.SendInput(
@@ -308,12 +371,23 @@ class KeyboardService:
         modifier_query: Optional[Callable[[], Tuple[Set[str], bool]]] = None,
         foreground_hwnd_query: Optional[Callable[[], int]] = None,
         buffer_factory: Optional[Callable[[], object]] = None,
+        input_state_manager: Optional[InputStateManager] = None,
+        on_word_boundary_committed: Optional[Callable[[str, str, int, int], bool]] = None,
+        on_instant_token_updated: Optional[Callable[[str, str, int], bool]] = None,
+        on_ime_transform: Optional[Callable[[], None]] = None,
     ):
         self._log = logging_service
         self._enabled = bool(enabled)
+        self._profile_ime_override: Optional[bool] = None
+        self._game_mode_active: bool = False
+
         self._on_toggle_requested = on_toggle_requested
         self._on_quit_requested = on_quit_requested
         self._on_status_changed = on_status_changed
+        self._input_state = input_state_manager
+        self._on_word_boundary_committed = on_word_boundary_committed
+        self._on_instant_token_updated = on_instant_token_updated
+        self._on_ime_transform = on_ime_transform
 
         self._text_sender = text_sender or win32_send_backspaces_and_unicode
         self._modifier_query = modifier_query
@@ -333,6 +407,7 @@ class KeyboardService:
 
         self._toggle_spec = parse_hotkey_to_vk(toggle_hotkey)
         self._quit_spec = parse_hotkey_to_vk(quit_hotkey)
+        self._extra_hotkeys: Dict[str, Tuple[FrozenSet[str], int, Callable[[], None]]] = {}
         self._latched_hotkey_vk: Optional[int] = None
         self._last_hwnd: int = 0
         self._last_error: str = ""
@@ -390,6 +465,46 @@ class KeyboardService:
             self._enabled = bool(enabled)
             if self._buffer is not None:
                 self._buffer.reset()
+            if self._input_state is not None:
+                self._input_state.reset_token()
+
+    def set_profile_ime_override(self, override: Optional[bool]) -> None:
+        """Ghi đè tạm thời trạng thái bộ gõ theo App Profile trong RAM mà không đổi cấu hình gốc."""
+        with self._state_lock:
+            new_val = None if override is None else bool(override)
+            if self._profile_ime_override != new_val:
+                self._profile_ime_override = new_val
+                if self._buffer is not None:
+                    self._buffer.reset()
+                if self._input_state is not None:
+                    self._input_state.reset_token()
+
+    def set_game_mode(self, active: bool) -> None:
+        """Bật/tắt Game Mode (tạm ngưng các bộ theo dõi mở rộng, bảo toàn tuyệt đối WASD)."""
+        with self._state_lock:
+            self._game_mode_active = bool(active)
+            if self._input_state is not None:
+                self._input_state.reset_token()
+
+    def register_extra_hotkey(self, action_id: str, hotkey: str, callback: Callable[[], None]) -> bool:
+        """Đăng ký phím tắt mở rộng (Clipboard, Command Palette, Game Mode...) trên cùng Listener."""
+        with self._state_lock:
+            if not hotkey or not hotkey.strip():
+                self._extra_hotkeys.pop(action_id, None)
+                return True
+            spec = parse_hotkey_to_vk(hotkey)
+            if spec is None:
+                return False
+            self._extra_hotkeys[action_id] = (spec[0], spec[1], callback)
+            return True
+
+    def clear_extra_hotkeys(self) -> None:
+        with self._state_lock:
+            self._extra_hotkeys.clear()
+
+    def enqueue_replacement(self, backspaces: int, insert_text: str) -> None:
+        """Đẩy yêu cầu xóa + chèn chuỗi Unicode sang luồng SendWorker tách biệt."""
+        self._send_queue.put((max(0, int(backspaces)), insert_text))
 
     def update_hotkeys(self, toggle_hotkey: str, quit_hotkey: str) -> None:
         with self._state_lock:
@@ -401,6 +516,8 @@ class KeyboardService:
         with self._state_lock:
             if self._buffer is not None:
                 self._buffer.reset()
+            if self._input_state is not None:
+                self._input_state.reset_token()
 
     # ------------------------------------------------------------------
     # Quản lý Vòng đời (Start / Stop / Restart) - Đảm bảo 1 Listener duy nhất
@@ -578,6 +695,27 @@ class KeyboardService:
         is_upper = bool(shift_held) ^ bool(caps_on)
         return base_char.upper() if is_upper else base_char
 
+    @staticmethod
+    def _vk_to_token_symbol(vk_code: int, shift_held: bool) -> Optional[str]:
+        """Ánh xạ nhanh các phím tiền tố/số dùng trong từ khóa Smart Text (;email, /sign, ;phone1)."""
+        if 0x30 <= vk_code <= 0x39:
+            if shift_held:
+                shift_digits = ")!@#$%^&*("
+                return shift_digits[vk_code - 0x30]
+            return chr(vk_code)
+        if 0x60 <= vk_code <= 0x69:
+            return chr(ord("0") + (vk_code - 0x60))
+        oem_map = {
+            0xBA: (":", ";"),
+            0xBD: ("_", "-"),
+            0xBE: (">", "."),
+            0xBF: ("?", "/"),
+        }
+        if vk_code in oem_map:
+            shifted, plain = oem_map[vk_code]
+            return shifted if shift_held else plain
+        return None
+
     def handle_vk_event(
         self,
         msg: int,
@@ -613,10 +751,12 @@ class KeyboardService:
         active_mods, caps_on = self._read_win32_modifiers()
         frozen_mods = frozenset(active_mods)
 
-        # 2. Kiểm tra Phím tắt Bật/Tắt và Thoát (hoạt động cả khi bộ gõ đang tắt)
+        # 2. Kiểm tra Phím tắt Bật/Tắt, Thoát và các Phím tắt mở rộng (Clipboard, Command Palette, Game Mode)
         with self._state_lock:
             toggle_spec = self._toggle_spec
             quit_spec = self._quit_spec
+            extra_hotkeys = list(self._extra_hotkeys.items())
+            game_mode = self._game_mode_active
 
         if toggle_spec is not None and (frozen_mods, vk_code) == toggle_spec:
             if self._latched_hotkey_vk != vk_code:
@@ -636,45 +776,122 @@ class KeyboardService:
                     self._on_quit_requested()
             return True
 
-        # 3. Khi bộ gõ đang TẮT hoặc chưa nạp được TelexBuffer -> không can thiệp bất kỳ phím nào
+        for action_id, (hk_mods, hk_vk, hk_cb) in extra_hotkeys:
+            if (frozen_mods, vk_code) == (hk_mods, hk_vk):
+                # Trong Game Mode, chỉ cho phép phím tắt bật/tắt Game Mode hoạt động để không mở nhầm popup
+                if game_mode and action_id != "game_mode":
+                    break
+                if self._latched_hotkey_vk != vk_code:
+                    self._latched_hotkey_vk = vk_code
+                    self.reset_buffer()
+                    hk_cb()
+                return True
+
+        # 3. Xác định trạng thái hiệu lực thực tế (có tính tới ghi đè tạm thời từ App Profile)
         with self._state_lock:
-            if not self._enabled or self._buffer is None:
+            effective_ime = (
+                self._profile_ime_override
+                if self._profile_ime_override is not None
+                else self._enabled
+            )
+            track_smart_tokens = (self._input_state is not None) and (not self._game_mode_active)
+
+            if (not effective_ime or self._buffer is None) and not track_smart_tokens:
                 return False
 
-            # Đồng bộ ngữ cảnh cửa sổ: nếu chuyển từ cửa sổ cũ sang cửa sổ mới thì xóa buffer
+            # Đồng bộ ngữ cảnh cửa sổ: nếu chuyển từ cửa sổ cũ sang cửa sổ mới thì xóa buffer & token
             cur_hwnd = self._read_foreground_hwnd()
             if cur_hwnd:
                 if self._last_hwnd and cur_hwnd != self._last_hwnd:
-                    self._buffer.reset()
+                    if self._buffer is not None:
+                        self._buffer.reset()
+                    if self._input_state is not None:
+                        self._input_state.reset_token()
                 self._last_hwnd = cur_hwnd
 
             # 4. Đang giữ Ctrl / Alt / Win (Ctrl+C, Ctrl+V, Alt+Tab, Win+R...) -> reset buffer & cho đi qua
             if "ctrl" in active_mods or "alt" in active_mods or "win" in active_mods:
-                self._buffer.reset()
+                if self._buffer is not None:
+                    self._buffer.reset()
+                if self._input_state is not None:
+                    self._input_state.reset_token()
                 return False
 
-            # 5. Phím Backspace -> đồng bộ buffer và cho Backspace gốc đi qua
+            # 5. Phím Backspace -> đồng bộ buffer & token, cho Backspace gốc đi qua
             if vk_code == VK_BACK:
-                self._buffer.backspace()
+                if effective_ime and self._buffer is not None:
+                    self._buffer.backspace()
+                if track_smart_tokens and self._input_state is not None:
+                    self._input_state.record_backspace()
                 return False
 
-            # 6. Phím ranh giới từ, chữ số và dấu câu -> reset buffer và cho đi qua
-            if vk_code in BOUNDARY_VKS or vk_code in NON_ALPHA_RESET_VKS:
-                self._buffer.reset()
+            # 6. Phím ranh giới từ (Space, Tab, Enter, điều hướng...)
+            if vk_code in BOUNDARY_VKS:
+                if effective_ime and self._buffer is not None:
+                    self._buffer.reset()
+                if track_smart_tokens and self._input_state is not None:
+                    if (
+                        vk_code in (VK_SPACE, VK_TAB, VK_RETURN)
+                        and self._on_word_boundary_committed is not None
+                    ):
+                        raw_tok, disp_txt, disp_len = self._input_state.commit_word_boundary()
+                        if raw_tok and self._on_word_boundary_committed(
+                            raw_tok, disp_txt, disp_len, vk_code
+                        ):
+                            return True
+                    else:
+                        self._input_state.reset_token()
                 return False
 
-            # 7. Chữ cái ASCII a-z / A-Z -> đưa qua TelexBuffer
+            # 6b. Chữ số và dấu câu -> reset TelexBuffer, nhưng vẫn ghi nhận tiền tố/ký hiệu cho Smart Text
+            if vk_code in NON_ALPHA_RESET_VKS:
+                if effective_ime and self._buffer is not None:
+                    self._buffer.reset()
+                if track_smart_tokens and self._input_state is not None:
+                    sym = self._vk_to_token_symbol(vk_code, shift_held=("shift" in active_mods))
+                    if sym is not None:
+                        self._input_state.record_prefix_or_symbol(sym)
+                        if self._on_instant_token_updated is not None:
+                            r_tok, d_txt, d_len = self._input_state.get_current_token()
+                            if self._on_instant_token_updated(r_tok, d_txt, d_len):
+                                self._input_state.reset_token()
+                                return True
+                    else:
+                        self._input_state.reset_token()
+                return False
+
+            # 7. Chữ cái ASCII a-z / A-Z
             ch = self._vk_to_ascii_letter(vk_code, shift_held=("shift" in active_mods), caps_on=caps_on)
             if ch is None:
                 return False
 
+            if not effective_ime or self._buffer is None:
+                if track_smart_tokens and self._input_state is not None:
+                    self._input_state.record_alpha_step(ch, 0, ch)
+                    if self._on_instant_token_updated is not None:
+                        r_tok, d_txt, d_len = self._input_state.get_current_token()
+                        if self._on_instant_token_updated(r_tok, d_txt, d_len):
+                            self._input_state.reset_token()
+                            return True
+                return False
+
             backspaces, insert_text, _is_boundary = self._buffer.feed(ch)
+            if track_smart_tokens and self._input_state is not None:
+                self._input_state.record_alpha_step(ch, backspaces, insert_text)
+
             if backspaces == 0 and insert_text == ch:
-                # Không có biến đổi Telex -> để phím vật lý đi thẳng qua, độ trễ = 0
+                if track_smart_tokens and self._on_instant_token_updated is not None and self._input_state is not None:
+                    r_tok, d_txt, d_len = self._input_state.get_current_token()
+                    if self._on_instant_token_updated(r_tok, d_txt, d_len):
+                        self._buffer.reset()
+                        self._input_state.reset_token()
+                        return True
                 return False
 
             # Có biến đổi Telex -> đẩy sang hàng đợi gửi nguyên tử và chặn phím gốc!
             self._send_queue.put((backspaces, insert_text))
+            if self._on_ime_transform is not None:
+                self._on_ime_transform()
             return True
 
     def _win32_event_filter(self, msg: int, data) -> bool:

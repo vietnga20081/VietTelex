@@ -11,9 +11,9 @@ Trang Cài đặt (Settings) của VietTelex theo Mục 5.2 Master Prompt:
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Optional
+from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -25,9 +25,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from services.config_service import AppConfig, validate_hotkeys
+from services.config_service import AppConfig, validate_hotkey_map, validate_hotkeys
+from services.update_checker import UpdateCheckResult, check_for_updates_manual
 from ui.widgets import FluentToggleSwitch, HotkeyCaptureEdit
 from viettelex_app.controller import AppController
+
+
+class _UpdateCheckThread(QThread):
+    finished_check = Signal(object)
+
+    def run(self) -> None:
+        self.finished_check.emit(check_for_updates_manual())
 
 
 class _SettingToggleRow(QWidget):
@@ -66,14 +74,26 @@ class SettingsPage(QWidget):
         ("dark", "Tối (Dark Mode)"),
         ("system", "Theo hệ thống (System Default)"),
     ]
+    TRIGGER_OPTIONS = [
+        ("space", "Phím cách (Space) hoặc Tab"),
+        ("tab", "Chỉ phím Tab"),
+        ("enter", "Chỉ phím Enter"),
+        ("instant", "Tức thì ngay khi gõ đủ từ khóa"),
+    ]
+    CLIP_MAX_OPTIONS = [50, 100, 200, 500]
+    CLIP_RETENTION_OPTIONS = [7, 14, 30, 90]
 
     def __init__(self, controller: AppController, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.controller = controller
+        self._on_wipe_privacy_data: Optional[Callable[[], None]] = None
         self._loading = False
         self._build_ui()
         self._connect_signals()
         self.load_from_config(self.controller.config)
+
+    def set_privacy_wipe_handler(self, handler: Optional[Callable[[], None]]) -> None:
+        self._on_wipe_privacy_data = handler
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -147,6 +167,36 @@ class SettingsPage(QWidget):
         quit_row.addWidget(self.edit_quit_hotkey, 0)
         hk_layout.addLayout(quit_row)
 
+        # Dòng phím tắt Mở Clipboard Manager
+        clip_hk_row = QHBoxLayout()
+        clip_hk_lbl = QLabel("Mở nhanh Clipboard Manager")
+        clip_hk_lbl.setProperty("cardValue", True)
+        self.edit_clipboard_hotkey = HotkeyCaptureEdit("Ctrl+Shift+C")
+        self.edit_clipboard_hotkey.setFixedWidth(155)
+        clip_hk_row.addWidget(clip_hk_lbl, 1)
+        clip_hk_row.addWidget(self.edit_clipboard_hotkey, 0)
+        hk_layout.addLayout(clip_hk_row)
+
+        # Dòng phím tắt Mở Command Palette
+        pal_hk_row = QHBoxLayout()
+        pal_hk_lbl = QLabel("Mở bảng lệnh Command Palette")
+        pal_hk_lbl.setProperty("cardValue", True)
+        self.edit_palette_hotkey = HotkeyCaptureEdit("Ctrl+Shift+Space")
+        self.edit_palette_hotkey.setFixedWidth(155)
+        pal_hk_row.addWidget(pal_hk_lbl, 1)
+        pal_hk_row.addWidget(self.edit_palette_hotkey, 0)
+        hk_layout.addLayout(pal_hk_row)
+
+        # Dòng phím tắt Chuyển nhanh Game Mode
+        game_hk_row = QHBoxLayout()
+        game_hk_lbl = QLabel("Bật / Tắt nhanh Game Mode")
+        game_hk_lbl.setProperty("cardValue", True)
+        self.edit_game_hotkey = HotkeyCaptureEdit("Ctrl+Shift+G")
+        self.edit_game_hotkey.setFixedWidth(155)
+        game_hk_row.addWidget(game_hk_lbl, 1)
+        game_hk_row.addWidget(self.edit_game_hotkey, 0)
+        hk_layout.addLayout(game_hk_row)
+
         # Cảnh báo xung đột + nút khôi phục phím tắt mặc định
         hk_footer = QHBoxLayout()
         self.hotkey_validation_lbl = QLabel("Phím tắt hợp lệ, không phát hiện xung đột.")
@@ -161,6 +211,56 @@ class SettingsPage(QWidget):
         hk_footer.addWidget(self.btn_reset_hotkeys, 0)
         hk_layout.addLayout(hk_footer)
         layout.addWidget(hotkey_card)
+
+        # --- Nhóm 2b: Gõ tắt Smart Text ---
+        st_card = self._create_section_card("Smart Text Studio (Gõ tắt)")
+        st_lay = st_card.layout()
+
+        self.row_smart_text = _SettingToggleRow(
+            "Kích hoạt gõ tắt & mẫu văn bản",
+            "Bung tự động các từ khóa tắt (như ;email, ;date, ;report) trong trình soạn thảo.",
+        )
+        st_lay.addWidget(self.row_smart_text)
+
+        trig_row = QHBoxLayout()
+        trig_lbl = QLabel("Phím kích hoạt bung mẫu")
+        trig_lbl.setProperty("cardValue", True)
+        self.combo_smart_trigger = QComboBox()
+        self.combo_smart_trigger.setMinimumWidth(185)
+        for t_key, t_disp in self.TRIGGER_OPTIONS:
+            self.combo_smart_trigger.addItem(t_disp, userData=t_key)
+        trig_row.addWidget(trig_lbl, 1)
+        trig_row.addWidget(self.combo_smart_trigger, 0)
+        st_lay.addLayout(trig_row)
+        layout.addWidget(st_card)
+
+        # --- Nhóm 2c: Clipboard Intelligence (Opt-in) ---
+        cb_card = self._create_section_card("Clipboard Intelligence (Quyền riêng tư Opt-in)")
+        cb_lay = cb_card.layout()
+
+        self.row_clipboard_opt_in = _SettingToggleRow(
+            "Lưu lịch sử Clipboard cục bộ (Opt-in)",
+            "Mặc định TẮT. Khi bật, chỉ lưu văn bản sao chép trên máy (tự bỏ qua mật khẩu & ảnh).",
+        )
+        cb_lay.addWidget(self.row_clipboard_opt_in)
+
+        cb_limits_row = QHBoxLayout()
+        cb_max_lbl = QLabel("Giới hạn số mục / Thời hạn lưu")
+        cb_max_lbl.setProperty("cardValue", True)
+
+        self.combo_clip_max = QComboBox()
+        for num in self.CLIP_MAX_OPTIONS:
+            self.combo_clip_max.addItem(f"Tối đa {num} mục", userData=num)
+
+        self.combo_clip_retention = QComboBox()
+        for days in self.CLIP_RETENTION_OPTIONS:
+            self.combo_clip_retention.addItem(f"{days} ngày", userData=days)
+
+        cb_limits_row.addWidget(cb_max_lbl, 1)
+        cb_limits_row.addWidget(self.combo_clip_max, 0)
+        cb_limits_row.addWidget(self.combo_clip_retention, 0)
+        cb_lay.addLayout(cb_limits_row)
+        layout.addWidget(cb_card)
 
         # --- Nhóm 3: Giao diện ---
         theme_card = self._create_section_card("Giao diện")
@@ -207,6 +307,43 @@ class SettingsPage(QWidget):
         n_layout.addWidget(self.row_notify_minimize)
         layout.addWidget(notify_card)
 
+        # --- Nhóm 5: Game Mode, Focus Mode & Privacy Dashboard ---
+        privacy_card = self._create_section_card("Chế độ Tập trung & Privacy Dashboard")
+        p_lay = privacy_card.layout()
+
+        self.row_game_mode = _SettingToggleRow(
+            "Game Mode (Chế độ Chơi game)",
+            "Tạm ngưng gõ tắt và popup mở rộng để không ảnh hưởng cụm phím WASD.",
+        )
+        self.row_focus_mode = _SettingToggleRow(
+            "Focus Mode (Chế độ Tập trung)",
+            "Tạm dừng toàn bộ thông báo nổi và ngăn mở popup ngoài ý muốn.",
+        )
+        self.row_analytics = _SettingToggleRow(
+            "Thống kê năng suất tổng hợp cục bộ",
+            "Chỉ lưu tổng số thao tác theo ngày để ước tính thời gian tiết kiệm (0% nội dung phím bấm).",
+        )
+
+        p_lay.addWidget(self.row_game_mode)
+        p_lay.addWidget(self.row_focus_mode)
+        p_lay.addWidget(self.row_analytics)
+
+        wipe_row = QHBoxLayout()
+        wipe_info = QLabel(
+            f"Lưu trữ cục bộ tại: {self.controller.config_service.config_dir.parent} · Core 100% Offline"
+        )
+        wipe_info.setProperty("muted", True)
+        wipe_info.setWordWrap(True)
+
+        self.btn_wipe_privacy = QPushButton("Xóa Lịch sử & Thống kê ngay")
+        self.btn_wipe_privacy.setObjectName("DangerOutlineButton")
+        self.btn_wipe_privacy.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        wipe_row.addWidget(wipe_info, 1)
+        wipe_row.addWidget(self.btn_wipe_privacy, 0)
+        p_lay.addLayout(wipe_row)
+        layout.addWidget(privacy_card)
+
         # --- Thanh hành động lưu / khôi phục ---
         action_bar = QHBoxLayout()
         action_bar.setContentsMargins(2, 6, 2, 0)
@@ -214,6 +351,10 @@ class SettingsPage(QWidget):
 
         self.save_status_lbl = QLabel("Đã đồng bộ cấu hình.")
         self.save_status_lbl.setProperty("muted", True)
+
+        self.btn_check_update = QPushButton("Kiểm tra bản mới")
+        self.btn_check_update.setObjectName("SecondaryButton")
+        self.btn_check_update.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.btn_restore_defaults = QPushButton("Khôi phục mặc định")
         self.btn_restore_defaults.setObjectName("DangerOutlineButton")
@@ -224,6 +365,7 @@ class SettingsPage(QWidget):
         self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
 
         action_bar.addWidget(self.save_status_lbl, 1)
+        action_bar.addWidget(self.btn_check_update, 0)
         action_bar.addWidget(self.btn_restore_defaults, 0)
         action_bar.addWidget(self.btn_save, 0)
 
@@ -250,17 +392,31 @@ class SettingsPage(QWidget):
             self.row_start_minimized,
             self.row_close_to_tray,
             self.row_auto_save,
+            self.row_smart_text,
+            self.row_clipboard_opt_in,
             self.row_notify_toggle,
             self.row_tray_status,
             self.row_notify_minimize,
+            self.row_game_mode,
+            self.row_focus_mode,
+            self.row_analytics,
         ):
             row.switch.toggled.connect(self._on_field_edited)
 
+        self.combo_smart_trigger.currentIndexChanged.connect(self._on_field_edited)
+        self.combo_clip_max.currentIndexChanged.connect(self._on_field_edited)
+        self.combo_clip_retention.currentIndexChanged.connect(self._on_field_edited)
+
         self.edit_toggle_hotkey.hotkey_captured.connect(lambda _v: self._on_hotkey_edited())
         self.edit_quit_hotkey.hotkey_captured.connect(lambda _v: self._on_hotkey_edited())
+        self.edit_clipboard_hotkey.hotkey_captured.connect(lambda _v: self._on_hotkey_edited())
+        self.edit_palette_hotkey.hotkey_captured.connect(lambda _v: self._on_hotkey_edited())
+        self.edit_game_hotkey.hotkey_captured.connect(lambda _v: self._on_hotkey_edited())
+        self.btn_wipe_privacy.clicked.connect(self._on_wipe_privacy_clicked)
         self.btn_reset_hotkeys.clicked.connect(self._reset_default_hotkeys)
         self.combo_theme.currentIndexChanged.connect(self._on_theme_combo_changed)
 
+        self.btn_check_update.clicked.connect(self._on_check_update_clicked)
         self.btn_save.clicked.connect(self.save_now)
         self.btn_restore_defaults.clicked.connect(self._on_restore_defaults)
         self.controller.config_changed.connect(self.load_from_config)
@@ -272,9 +428,26 @@ class SettingsPage(QWidget):
             self.row_start_minimized.switch.setCheckedSilent(cfg.start_minimized)
             self.row_close_to_tray.switch.setCheckedSilent(cfg.minimize_to_tray_on_close)
             self.row_auto_save.switch.setCheckedSilent(cfg.auto_save)
+            self.row_smart_text.switch.setCheckedSilent(cfg.smart_text_enabled)
+            self.row_clipboard_opt_in.switch.setCheckedSilent(cfg.clipboard_enabled)
+
+            t_idx = self.combo_smart_trigger.findData(cfg.smart_text_trigger)
+            if t_idx >= 0:
+                self.combo_smart_trigger.setCurrentIndex(t_idx)
+
+            m_idx = self.combo_clip_max.findData(cfg.clipboard_max_items)
+            if m_idx >= 0:
+                self.combo_clip_max.setCurrentIndex(m_idx)
+
+            r_idx = self.combo_clip_retention.findData(cfg.clipboard_retention_days)
+            if r_idx >= 0:
+                self.combo_clip_retention.setCurrentIndex(r_idx)
 
             self.edit_toggle_hotkey.set_hotkey(cfg.toggle_hotkey)
             self.edit_quit_hotkey.set_hotkey(cfg.quit_hotkey)
+            self.edit_clipboard_hotkey.set_hotkey(cfg.clipboard_hotkey)
+            self.edit_palette_hotkey.set_hotkey(cfg.command_palette_hotkey)
+            self.edit_game_hotkey.set_hotkey(cfg.game_mode_hotkey)
             self._validate_hotkey_inputs()
 
             idx = self.combo_theme.findData(cfg.theme)
@@ -284,6 +457,9 @@ class SettingsPage(QWidget):
             self.row_notify_toggle.switch.setCheckedSilent(cfg.notify_on_toggle)
             self.row_tray_status.switch.setCheckedSilent(cfg.show_tray_status)
             self.row_notify_minimize.switch.setCheckedSilent(cfg.notify_on_minimize)
+            self.row_game_mode.switch.setCheckedSilent(cfg.game_mode_enabled)
+            self.row_focus_mode.switch.setCheckedSilent(cfg.focus_mode_enabled)
+            self.row_analytics.switch.setCheckedSilent(cfg.analytics_enabled)
             self.save_status_lbl.setText("Đã đồng bộ cấu hình.")
         finally:
             self._loading = False
@@ -299,7 +475,18 @@ class SettingsPage(QWidget):
             auto_save=self.row_auto_save.switch.isChecked(),
             toggle_hotkey=self.edit_toggle_hotkey.text().strip(),
             quit_hotkey=self.edit_quit_hotkey.text().strip(),
+            clipboard_hotkey=self.edit_clipboard_hotkey.text().strip(),
+            command_palette_hotkey=self.edit_palette_hotkey.text().strip(),
+            game_mode_hotkey=self.edit_game_hotkey.text().strip(),
             theme=selected_theme,
+            smart_text_enabled=self.row_smart_text.switch.isChecked(),
+            smart_text_trigger=(self.combo_smart_trigger.currentData() or "space"),
+            clipboard_enabled=self.row_clipboard_opt_in.switch.isChecked(),
+            clipboard_max_items=int(self.combo_clip_max.currentData() or 200),
+            clipboard_retention_days=int(self.combo_clip_retention.currentData() or 30),
+            game_mode_enabled=self.row_game_mode.switch.isChecked(),
+            focus_mode_enabled=self.row_focus_mode.switch.isChecked(),
+            analytics_enabled=self.row_analytics.switch.isChecked(),
             notify_on_toggle=self.row_notify_toggle.switch.isChecked(),
             show_tray_status=self.row_tray_status.switch.isChecked(),
             notify_on_minimize=self.row_notify_minimize.switch.isChecked(),
@@ -310,6 +497,16 @@ class SettingsPage(QWidget):
             self.edit_toggle_hotkey.text().strip(),
             self.edit_quit_hotkey.text().strip(),
         )
+        if ok:
+            ok, err = validate_hotkey_map(
+                {
+                    "Bật/Tắt bộ gõ": self.edit_toggle_hotkey.text().strip(),
+                    "Thoát ứng dụng": self.edit_quit_hotkey.text().strip(),
+                    "Clipboard Manager": self.edit_clipboard_hotkey.text().strip(),
+                    "Command Palette": self.edit_palette_hotkey.text().strip(),
+                    "Game Mode": self.edit_game_hotkey.text().strip(),
+                }
+            )
         if ok:
             self.hotkey_validation_lbl.setText("Phím tắt hợp lệ, không có xung đột.")
             self.hotkey_validation_lbl.setStyleSheet("color: #16A34A; font-size: 12px; font-weight: 600;")
@@ -329,7 +526,30 @@ class SettingsPage(QWidget):
     def _reset_default_hotkeys(self) -> None:
         self.edit_toggle_hotkey.set_hotkey("Ctrl+Shift+V")
         self.edit_quit_hotkey.set_hotkey("Ctrl+Shift+Q")
+        self.edit_clipboard_hotkey.set_hotkey("Ctrl+Shift+C")
+        self.edit_palette_hotkey.set_hotkey("Ctrl+Shift+Space")
+        self.edit_game_hotkey.set_hotkey("Ctrl+Shift+G")
         self._on_hotkey_edited()
+
+    def _on_wipe_privacy_clicked(self) -> None:
+        if self._on_wipe_privacy_data is not None:
+            self._on_wipe_privacy_data()
+            self.controller.notification_requested.emit(
+                "Quyền riêng tư",
+                "Đã xóa sạch toàn bộ lịch sử Clipboard và dữ liệu thống kê cục bộ.",
+            )
+
+    def _on_check_update_clicked(self) -> None:
+        self.btn_check_update.setEnabled(False)
+        self.save_status_lbl.setText("Đang kiểm tra phiên bản mới...")
+        self._upd_thread = _UpdateCheckThread(self)
+        self._upd_thread.finished_check.connect(self._on_update_result)
+        self._upd_thread.start()
+
+    def _on_update_result(self, res: UpdateCheckResult) -> None:
+        self.btn_check_update.setEnabled(True)
+        self.save_status_lbl.setText(res.message)
+        self.controller.notification_requested.emit("Kiểm tra cập nhật", res.message)
 
     def _on_theme_combo_changed(self) -> None:
         if self._loading:

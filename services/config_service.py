@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional, Tuple
 from services.logging_service import LoggingService, get_default_app_data_dir
 
 VALID_THEMES = ("light", "dark", "system")
+VALID_SMART_TEXT_TRIGGERS = ("space", "tab", "enter", "instant")
 
 # Các tổ hợp phím hệ thống/soạn thảo tuyệt đối không cho phép ghi đè làm hotkey bộ gõ
 RESERVED_SHORTCUTS = {
@@ -107,6 +108,33 @@ def validate_hotkeys(toggle_hotkey: str, quit_hotkey: str) -> Tuple[bool, str]:
     return True, ""
 
 
+def validate_hotkey_map(hotkey_map: Dict[str, str], required_keys: Tuple[str, ...] = ("Bật/Tắt bộ gõ", "Thoát ứng dụng")) -> Tuple[bool, str]:
+    """
+    Kiểm tra tập hợp nhiều phím tắt của VietTelex 2.0:
+    - Các phím bắt buộc (`required_keys`) không được để trống.
+    - Các phím phụ (Clipboard, Command Palette, Game Mode) có thể để trống nếu người dùng tắt phím nóng đó.
+    - Không được trùng nhau hoặc trùng `RESERVED_SHORTCUTS`.
+    """
+    seen: Dict[str, str] = {}
+    for label, raw_val in hotkey_map.items():
+        raw_str = (raw_val or "").strip()
+        if not raw_str:
+            if label in required_keys:
+                return False, f"Phím tắt '{label}' không được để trống."
+            continue
+
+        norm = normalize_hotkey(raw_str)
+        if not norm:
+            return False, f"Phím tắt '{label}' ('{raw_str}') không hợp lệ (cần tổ hợp với Ctrl, Alt hoặc Win)."
+        if norm in RESERVED_SHORTCUTS:
+            return False, f"Tổ hợp '{norm}' của '{label}' trùng với phím tắt chuẩn của Windows/ứng dụng."
+        if norm in seen:
+            return False, f"Xung đột phím tắt: '{label}' và '{seen[norm]}' đang dùng chung '{norm}'."
+        seen[norm] = label
+
+    return True, ""
+
+
 @dataclass
 class AppConfig:
     # Trạng thái bộ gõ mặc định
@@ -119,9 +147,14 @@ class AppConfig:
     minimize_to_tray_on_close: bool = True
     auto_save: bool = True
 
-    # Phím tắt (giữ đúng mặc định bản gốc)
+    # Phím tắt cốt lõi (giữ đúng mặc định bản gốc)
     toggle_hotkey: str = "Ctrl+Shift+V"
     quit_hotkey: str = "Ctrl+Shift+Q"
+
+    # Phím tắt mở rộng VietTelex 2.0
+    clipboard_hotkey: str = "Ctrl+Shift+C"
+    command_palette_hotkey: str = "Ctrl+Shift+Space"
+    game_mode_hotkey: str = "Ctrl+Shift+G"
 
     # Giao diện ('light' | 'dark' | 'system')
     theme: str = "light"
@@ -130,6 +163,19 @@ class AppConfig:
     notify_on_toggle: bool = True
     show_tray_status: bool = True
     notify_on_minimize: bool = True
+
+    # Cấu hình các Module VietTelex 2.0 (Privacy First: Clipboard & AI tắt mặc định Opt-in)
+    smart_text_enabled: bool = True
+    smart_text_trigger: str = "space"
+    clipboard_enabled: bool = False
+    clipboard_paused: bool = False
+    clipboard_max_items: int = 200
+    clipboard_retention_days: int = 30
+    app_profiles_enabled: bool = True
+    analytics_enabled: bool = True
+    game_mode_enabled: bool = False
+    focus_mode_enabled: bool = False
+    ai_enabled: bool = False
 
     def sanitized(self) -> Tuple["AppConfig", Optional[str]]:
         """Đảm bảo mọi trường dữ liệu nằm trong miền hợp lệ, trả về bản sạch + cảnh báo nếu có."""
@@ -140,13 +186,41 @@ class AppConfig:
         if theme != self.theme:
             warning_msgs.append(f"Giá trị theme '{self.theme}' không hợp lệ, khôi phục '{theme}'.")
 
+        trigger = (
+            self.smart_text_trigger
+            if self.smart_text_trigger in VALID_SMART_TEXT_TRIGGERS
+            else defaults.smart_text_trigger
+        )
+
         norm_toggle = normalize_hotkey(self.toggle_hotkey) or defaults.toggle_hotkey
         norm_quit = normalize_hotkey(self.quit_hotkey) or defaults.quit_hotkey
-        ok, err = validate_hotkeys(norm_toggle, norm_quit)
+        norm_clip = normalize_hotkey(self.clipboard_hotkey) if self.clipboard_hotkey.strip() else ""
+        norm_cmd = (
+            normalize_hotkey(self.command_palette_hotkey)
+            if self.command_palette_hotkey.strip()
+            else ""
+        )
+        norm_game = normalize_hotkey(self.game_mode_hotkey) if self.game_mode_hotkey.strip() else ""
+
+        ok, err = validate_hotkey_map(
+            {
+                "Bật/Tắt bộ gõ": norm_toggle,
+                "Thoát ứng dụng": norm_quit,
+                "Clipboard Manager": norm_clip,
+                "Command Palette": norm_cmd,
+                "Game Mode": norm_game,
+            }
+        )
         if not ok:
-            warning_msgs.append(f"{err} Khôi phục phím tắt mặc định.")
+            warning_msgs.append(f"{err} Khôi phục bộ phím tắt mặc định.")
             norm_toggle = defaults.toggle_hotkey
             norm_quit = defaults.quit_hotkey
+            norm_clip = defaults.clipboard_hotkey
+            norm_cmd = defaults.command_palette_hotkey
+            norm_game = defaults.game_mode_hotkey
+
+        max_items = max(10, min(5000, int(self.clipboard_max_items or defaults.clipboard_max_items)))
+        retention = max(1, min(365, int(self.clipboard_retention_days or defaults.clipboard_retention_days)))
 
         cleaned = AppConfig(
             ime_enabled=bool(self.ime_enabled),
@@ -157,10 +231,24 @@ class AppConfig:
             auto_save=bool(self.auto_save),
             toggle_hotkey=norm_toggle,
             quit_hotkey=norm_quit,
+            clipboard_hotkey=norm_clip,
+            command_palette_hotkey=norm_cmd,
+            game_mode_hotkey=norm_game,
             theme=theme,
             notify_on_toggle=bool(self.notify_on_toggle),
             show_tray_status=bool(self.show_tray_status),
             notify_on_minimize=bool(self.notify_on_minimize),
+            smart_text_enabled=bool(self.smart_text_enabled),
+            smart_text_trigger=trigger,
+            clipboard_enabled=bool(self.clipboard_enabled),
+            clipboard_paused=bool(self.clipboard_paused),
+            clipboard_max_items=max_items,
+            clipboard_retention_days=retention,
+            app_profiles_enabled=bool(self.app_profiles_enabled),
+            analytics_enabled=bool(self.analytics_enabled),
+            game_mode_enabled=bool(self.game_mode_enabled),
+            focus_mode_enabled=bool(self.focus_mode_enabled),
+            ai_enabled=bool(self.ai_enabled),
         )
         return cleaned, ("; ".join(warning_msgs) if warning_msgs else None)
 
@@ -226,11 +314,25 @@ class ConfigService:
 
     def save(self, new_config: AppConfig) -> Tuple[bool, str]:
         """Kiểm tra tính hợp lệ và ghi nguyên tử (atomic write) cấu hình xuống đĩa."""
-        ok, err = validate_hotkeys(new_config.toggle_hotkey, new_config.quit_hotkey)
-        if not ok:
+        ok_core, err_core = validate_hotkeys(new_config.toggle_hotkey, new_config.quit_hotkey)
+        if not ok_core:
             if self._log:
-                self._log.record_config_error(err)
-            return False, err
+                self._log.record_config_error(err_core)
+            return False, err_core
+
+        ok_all, err_all = validate_hotkey_map(
+            {
+                "Bật/Tắt bộ gõ": new_config.toggle_hotkey,
+                "Thoát ứng dụng": new_config.quit_hotkey,
+                "Clipboard Manager": new_config.clipboard_hotkey,
+                "Command Palette": new_config.command_palette_hotkey,
+                "Game Mode": new_config.game_mode_hotkey,
+            }
+        )
+        if not ok_all:
+            if self._log:
+                self._log.record_config_error(err_all)
+            return False, err_all
 
         cleaned, _ = new_config.sanitized()
         tmp_file = self.config_dir / f"{self.CONFIG_FILENAME}.tmp"

@@ -147,10 +147,11 @@ class DiagnosticsPage(QWidget):
         log_header_row = QHBoxLayout()
         log_lbl = QLabel("Nhật ký hoạt động gần đây")
         log_lbl.setProperty("cardValue", True)
-        privacy_note = QLabel("Bảo mật: Không lưu nội dung phím gõ của người dùng")
-        privacy_note.setProperty("muted", True)
-        log_header_row.addWidget(log_lbl, 1)
-        log_header_row.addWidget(privacy_note, 0)
+        self.lbl_services_state = QLabel("")
+        self.lbl_services_state.setProperty("muted", True)
+        log_header_row.addWidget(log_lbl, 0)
+        log_header_row.addStretch(1)
+        log_header_row.addWidget(self.lbl_services_state, 0)
 
         self.log_viewer = QPlainTextEdit()
         self.log_viewer.setObjectName("LogViewer")
@@ -180,6 +181,8 @@ class DiagnosticsPage(QWidget):
         self.box_uptime.set_value(snap.uptime_text)
         self.box_version.set_value(f"{snap.app_name} v{snap.app_version}")
         self.box_python.set_value(snap.python_version)
+        if snap.services_summary:
+            self.lbl_services_state.setText(snap.services_summary)
 
         self.box_err_hook.set_value(
             str(snap.counters.hook_errors),
