@@ -96,6 +96,18 @@ class ClipboardService:
         self._lock = threading.RLock()
         self._internal_guard_depth = 0
         self._last_captured_hash: str = ""
+        self._last_timestamp_dt: Optional[datetime] = None
+
+    def _next_monotonic_dt_and_iso(self) -> tuple[datetime, str]:
+        """
+        Sinh mốc thời gian đơn điệu tăng nghiêm ngặt (tránh trùng microsecond trên máy ảo Windows/Hyper-V
+        khi nhiều thao tác sao chép diễn ra trong cùng 1 chu kỳ xung nhịp đồng hồ hệ thống).
+        """
+        dt = self._now()
+        if self._last_timestamp_dt is not None and dt <= self._last_timestamp_dt:
+            dt = self._last_timestamp_dt + timedelta(microseconds=1)
+        self._last_timestamp_dt = dt
+        return dt, dt.isoformat(timespec="microseconds")
 
     @contextmanager
     def internal_operation_guard(self) -> Iterator[None]:
@@ -167,9 +179,9 @@ class ClipboardService:
             normalized = normalized[:MAX_SINGLE_CLIP_CHARS]
 
         content_hash = self._hash_text(normalized)
-        now_iso = self._now().isoformat(timespec="microseconds")
 
         with self._lock:
+            now_dt, now_iso = self._next_monotonic_dt_and_iso()
             existing = self._storage.query_one(
                 "SELECT * FROM clipboard_items WHERE content_hash = ? LIMIT 1;",
                 (content_hash,),

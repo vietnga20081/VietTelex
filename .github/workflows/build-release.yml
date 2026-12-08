@@ -20,10 +20,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -58,22 +58,22 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          xvfb-run -a python -m pytest -v
+          xvfb-run -a -s "-screen 0 1280x800x24 +extension RECORD" python -m pytest -v
 
       - name: Build Linux ELF bundle, Portable .tar.gz & Debian .deb
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          xvfb-run -a python build_linux.py
+          xvfb-run -a -s "-screen 0 1280x800x24 +extension RECORD" python build_linux.py
 
       - name: Smoke-test compiled Linux ELF binary
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          xvfb-run -a ./dist/VietTelex/VietTelex --smoke-test
+          xvfb-run -a -s "-screen 0 1280x800x24 +extension RECORD" ./dist/VietTelex/VietTelex --smoke-test
 
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: viettelex-linux-x86_64
           path: |
@@ -86,10 +86,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -114,7 +114,7 @@ jobs:
           .\dist\VietTelex\VietTelex.exe --smoke-test
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: viettelex-windows-x64
           path: |
@@ -129,21 +129,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download built artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release_assets
           merge-multiple: true
 
-      - name: Create GitHub Release with Linux & Windows binaries
-        uses: softprops/action-gh-release@v2
-        with:
-          body_path: RELEASE_NOTES.md
-          files: |
-            release_assets/viettelex_*_*.deb
-            release_assets/VietTelex-*-linux-*-portable.tar.gz
-            release_assets/VietTelex_Setup.exe
-            release_assets/VietTelex_*_Portable.zip
-          generate_release_notes: true
+      - name: Create or update GitHub Release with Linux & Windows binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" release_assets/* --clobber
+          else
+            gh release create "${TAG_NAME}" release_assets/* \
+              --title "VietTelex ${TAG_NAME}" \
+              --notes-file RELEASE_NOTES.md
+          fi

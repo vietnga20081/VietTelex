@@ -51,7 +51,9 @@ def test_opt_in_pause_exclusions_and_internal_guard(tmp_path: Path):
         user_excluded_apps=["banking_portal.exe"],
         sensitive_clipboard_detector=lambda: sensitive_flag[0],
     )
-    svc = ClipboardService(storage=storage, privacy=privacy)
+    # Mô phỏng đồng hồ hệ thống đứng yên cùng 1 microsecond (như trên máy ảo CI Hyper-V)
+    frozen_clock = datetime(2026, 12, 8, 1, 0, 0)
+    svc = ClipboardService(storage=storage, privacy=privacy, now_provider=lambda: frozen_clock)
 
     # 1. Chưa bật Opt-in -> tuyệt đối không lưu
     assert svc.capture_text("Dữ liệu khi chưa Opt-in", opt_in_enabled=False) is None

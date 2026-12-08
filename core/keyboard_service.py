@@ -613,6 +613,15 @@ class KeyboardService:
 
             try:
                 listener.stop()
+                if sys.platform.startswith("linux"):
+                    disp_stop = getattr(listener, "_display_stop", None)
+                    ctx = getattr(listener, "_context", None)
+                    if disp_stop is not None and ctx is not None:
+                        try:
+                            disp_stop.record_disable_context(ctx)
+                            disp_stop.flush()
+                        except Exception:
+                            pass
                 listener.join(timeout=timeout)
                 if listener.is_alive():
                     self._stop_failed = True

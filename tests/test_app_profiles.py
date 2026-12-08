@@ -47,6 +47,8 @@ def test_normalize_exe_and_running_process_enumeration():
     assert normalize_exe_name(r"C:\Program Files\Microsoft VS Code\Code.exe") == "code.exe"
     assert normalize_exe_name('"WINWORD.EXE"') == "winword.exe"
     assert normalize_exe_name("notepad") == "notepad.exe"
+    assert normalize_exe_name("hosted-compute-agent") == "hosted-compute-agent.exe"
+    assert normalize_exe_name("/usr/bin/python3.12") == "python3.12.exe"
 
     procs = list_running_window_processes()
     assert isinstance(procs, list)

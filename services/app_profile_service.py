@@ -45,7 +45,7 @@ def normalize_exe_name(raw_name: str) -> str:
     if not cleaned:
         return ""
     name = cleaned.split("/")[-1].lower()
-    if name and "." not in name:
+    if name and not name.endswith(".exe"):
         name = f"{name}.exe"
     return name
 
@@ -87,7 +87,7 @@ def list_running_window_processes() -> List[str]:
                 buf = ctypes.create_unicode_buffer(512)
                 sz = wintypes.DWORD(512)
                 if k32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(sz)):
-                    exe = Path(buf.value).name.lower()
+                    exe = normalize_exe_name(buf.value)
                     if exe and exe not in ("explorer.exe", "applicationframehost.exe", "textinputhost.exe"):
                         found_exes.add(exe)
             finally:

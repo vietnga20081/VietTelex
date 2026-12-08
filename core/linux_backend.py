@@ -490,7 +490,7 @@ def linux_get_process_from_window(win_id: int) -> str:
         raw_name = _proc_name_from_pid(pid)
         if not raw_name:
             return ""
-        return raw_name if "." in raw_name else f"{raw_name}.exe"
+        return raw_name if raw_name.endswith(".exe") else f"{raw_name}.exe"
     except Exception:
         return ""
 
@@ -541,7 +541,7 @@ def linux_list_running_window_processes() -> List[str]:
                 name = (info.get("name") or "").strip().lower()
                 if not name or name.startswith("kworker") or name in _LINUX_SYSTEM_DAEMONS:
                     continue
-                norm = name if "." in name else f"{name}.exe"
+                norm = name if name.endswith(".exe") else f"{name}.exe"
                 found.add(norm)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
