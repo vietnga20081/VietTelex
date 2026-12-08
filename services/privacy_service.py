@@ -12,11 +12,13 @@ Dịch vụ Bảo mật & Quyền riêng tư (Privacy First Gate) cho VietTelex 
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 import sys
 from typing import Callable, FrozenSet, Iterable, Optional, Set
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 from services.storage_service import StorageService
 
@@ -46,28 +48,28 @@ SENSITIVE_CLIPBOARD_FORMATS = (
 GWL_STYLE = -16
 ES_PASSWORD = 0x0020
 
+if sys.platform == "win32":
 
-class _RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", wintypes.LONG),
-        ("top", wintypes.LONG),
-        ("right", wintypes.LONG),
-        ("bottom", wintypes.LONG),
-    ]
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", wintypes.LONG),
+            ("top", wintypes.LONG),
+            ("right", wintypes.LONG),
+            ("bottom", wintypes.LONG),
+        ]
 
-
-class _GUITHREADINFO(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("flags", wintypes.DWORD),
-        ("hwndActive", wintypes.HWND),
-        ("hwndFocus", wintypes.HWND),
-        ("hwndCapture", wintypes.HWND),
-        ("hwndMenuOwner", wintypes.HWND),
-        ("hwndMoveSize", wintypes.HWND),
-        ("hwndCaret", wintypes.HWND),
-        ("rcCaret", _RECT),
-    ]
+    class _GUITHREADINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("hwndActive", wintypes.HWND),
+            ("hwndFocus", wintypes.HWND),
+            ("hwndCapture", wintypes.HWND),
+            ("hwndMenuOwner", wintypes.HWND),
+            ("hwndMoveSize", wintypes.HWND),
+            ("hwndCaret", wintypes.HWND),
+            ("rcCaret", _RECT),
+        ]
 
 
 def win32_is_password_control_focused() -> bool:
@@ -158,7 +160,9 @@ class PrivacyService:
     def _norm_exe(exe_name: str) -> str:
         if not exe_name:
             return ""
-        return Path(exe_name.strip()).name.lower()
+        cleaned = exe_name.strip().strip('"').strip("'").replace("\\", "/")
+        base = cleaned.split("/")[-1].lower()
+        return base
 
     def set_user_excluded_apps(self, apps: Iterable[str]) -> None:
         self._user_excluded = {self._norm_exe(x) for x in apps if self._norm_exe(x)}
@@ -170,7 +174,12 @@ class PrivacyService:
         norm = self._norm_exe(exe_name)
         if not norm:
             return False
-        return norm in DEFAULT_SENSITIVE_PROCESSES or norm in self._user_excluded
+        candidates = {norm}
+        if "." not in norm:
+            candidates.add(f"{norm}.exe")
+        elif norm.endswith(".exe"):
+            candidates.add(norm[:-4])
+        return bool(candidates & DEFAULT_SENSITIVE_PROCESSES) or bool(candidates & self._user_excluded)
 
     def is_password_field_active(self) -> bool:
         return bool(self._password_detector())

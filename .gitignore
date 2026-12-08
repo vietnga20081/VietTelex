@@ -6,6 +6,7 @@ __pycache__/
 
 # PyInstaller build & distribution outputs
 build/
+build_linux/
 dist/
 *.spec
 

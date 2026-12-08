@@ -156,12 +156,14 @@ def test_diagnostics_page_actions(ui_bundle, qapp):
     assert "BÁO CÁO CHẨN ĐOÁN VIETTELEX" in clip_text
     assert "Phiên bản ứng dụng" in clip_text
 
-    # Mở thư mục log (mock startfile/Popen để không bật Explorer khi test)
-    with patch("os.startfile", create=True) as mock_startfile:
+    # Mở thư mục log (mock startfile/Popen để không bật Explorer/xdg-open khi test)
+    with patch("os.startfile", create=True) as mock_startfile, patch("subprocess.Popen") as mock_popen:
         diag.btn_open_folder.click()
         qapp.processEvents()
         if os.name == "nt":
             mock_startfile.assert_called_once()
+        else:
+            mock_popen.assert_called_once()
 
     # Xóa log cũ
     diag.btn_clear_logs.click()

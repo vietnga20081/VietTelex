@@ -20,16 +20,25 @@ Giải quyết triệt để các rủi ro kỹ thuật đã phân tích ở M�
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import queue
 import sys
 import threading
 from typing import Callable, Dict, FrozenSet, Optional, Set, Tuple
 
+if sys.platform == "win32":
+    from ctypes import wintypes
+
 from pynput import keyboard
 
 from core.engine_loader import resolve_telex_buffer_class
 from core.input_state_manager import InputStateManager
+from core.linux_backend import (
+    LinuxKeyStateTracker,
+    linux_get_external_foreground_window,
+    linux_send_backspaces_and_unicode,
+    linux_send_ctrl_v,
+    pynput_key_to_vk,
+)
 from services.config_service import normalize_hotkey
 from services.logging_service import LoggingService
 
@@ -151,51 +160,47 @@ def parse_hotkey_to_vk(hotkey: str) -> Optional[Tuple[FrozenSet[str], int]]:
 # Cấu trúc ctypes chuẩn Win32 cho SendInput 64-bit / 32-bit
 # ---------------------------------------------------------------------------
 
-ULONG_PTR = wintypes.WPARAM
+if sys.platform == "win32":
+    ULONG_PTR = wintypes.WPARAM
 
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
 
-class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = [
-        ("wVk", wintypes.WORD),
-        ("wScan", wintypes.WORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ULONG_PTR),
-    ]
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
 
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
 
-class _MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", wintypes.LONG),
-        ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ULONG_PTR),
-    ]
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("ki", _KEYBDINPUT),
+            ("mi", _MOUSEINPUT),
+            ("hi", _HARDWAREINPUT),
+        ]
 
-
-class _HARDWAREINPUT(ctypes.Structure):
-    _fields_ = [
-        ("uMsg", wintypes.DWORD),
-        ("wParamL", wintypes.WORD),
-        ("wParamH", wintypes.WORD),
-    ]
-
-
-class _INPUT_UNION(ctypes.Union):
-    _fields_ = [
-        ("ki", _KEYBDINPUT),
-        ("mi", _MOUSEINPUT),
-        ("hi", _HARDWAREINPUT),
-    ]
-
-
-class _INPUT(ctypes.Structure):
-    _fields_ = [
-        ("type", wintypes.DWORD),
-        ("union", _INPUT_UNION),
-    ]
+    class _INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("union", _INPUT_UNION),
+        ]
 
 
 def win32_send_backspaces_and_unicode(backspaces: int, text: str) -> bool:
@@ -389,7 +394,15 @@ class KeyboardService:
         self._on_instant_token_updated = on_instant_token_updated
         self._on_ime_transform = on_ime_transform
 
-        self._text_sender = text_sender or win32_send_backspaces_and_unicode
+        self._linux_tracker = LinuxKeyStateTracker()
+        self._passive_unsuppressed_key: bool = False
+
+        if text_sender is not None:
+            self._text_sender = text_sender
+        elif sys.platform == "win32":
+            self._text_sender = win32_send_backspaces_and_unicode
+        else:
+            self._text_sender = self._linux_default_text_sender
         self._modifier_query = modifier_query
         self._foreground_hwnd_query = foreground_hwnd_query
         self._custom_buffer_factory = buffer_factory
@@ -502,9 +515,23 @@ class KeyboardService:
         with self._state_lock:
             self._extra_hotkeys.clear()
 
+    def _linux_default_text_sender(self, backspaces: int, text: str) -> bool:
+        return linux_send_backspaces_and_unicode(
+            backspaces=backspaces,
+            text=text,
+            tracker=self._linux_tracker,
+        )
+
+    def send_ctrl_v(self) -> bool:
+        """Phát tổ hợp `Ctrl+V` đa nền tảng (Win32 `SendInput` hoặc Linux `xdotool`/`wtype`/Controller)."""
+        if sys.platform == "win32":
+            return win32_send_ctrl_v()
+        return linux_send_ctrl_v(tracker=self._linux_tracker)
+
     def enqueue_replacement(self, backspaces: int, insert_text: str) -> None:
         """Đẩy yêu cầu xóa + chèn chuỗi Unicode sang luồng SendWorker tách biệt."""
-        self._send_queue.put((max(0, int(backspaces)), insert_text))
+        extra_bs = 1 if self._passive_unsuppressed_key else 0
+        self._send_queue.put((max(0, int(backspaces)) + extra_bs, insert_text))
 
     def update_hotkeys(self, toggle_hotkey: str, quit_hotkey: str) -> None:
         with self._state_lock:
@@ -544,12 +571,20 @@ class KeyboardService:
                 )
                 self._sender_thread.start()
 
-                self._listener = keyboard.Listener(
-                    on_press=self._noop_callback,
-                    on_release=self._noop_callback,
-                    suppress=False,
-                    win32_event_filter=self._win32_event_filter,
-                )
+                if sys.platform == "win32":
+                    self._listener = keyboard.Listener(
+                        on_press=self._noop_callback,
+                        on_release=self._noop_callback,
+                        suppress=False,
+                        win32_event_filter=self._win32_event_filter,
+                    )
+                else:
+                    self._linux_tracker.reset_modifiers()
+                    self._listener = keyboard.Listener(
+                        on_press=self._linux_on_press,
+                        on_release=self._linux_on_release,
+                        suppress=False,
+                    )
                 self._listener.start()
                 self._listener.wait()
 
@@ -655,7 +690,7 @@ class KeyboardService:
             return self._modifier_query()
 
         if sys.platform != "win32":
-            return set(), False
+            return self._linux_tracker.query_modifiers()
 
         u32 = ctypes.windll.user32
         mods: Set[str] = set()
@@ -676,6 +711,8 @@ class KeyboardService:
             return self._foreground_hwnd_query()
         if sys.platform == "win32":
             return int(ctypes.windll.user32.GetForegroundWindow())
+        if sys.platform.startswith("linux"):
+            return linux_get_external_foreground_window()
         return 0
 
     @staticmethod
@@ -889,9 +926,46 @@ class KeyboardService:
                 return False
 
             # Có biến đổi Telex -> đẩy sang hàng đợi gửi nguyên tử và chặn phím gốc!
-            self._send_queue.put((backspaces, insert_text))
+            extra_bs = 1 if self._passive_unsuppressed_key else 0
+            self._send_queue.put((backspaces + extra_bs, insert_text))
             if self._on_ime_transform is not None:
                 self._on_ime_transform()
+            return True
+
+    def _linux_on_press(self, key: object) -> bool:
+        """Bộ nhận sự kiện phím nhấn trên Linux (X11 XRecord / uinput)."""
+        try:
+            if self._linux_tracker.is_injecting:
+                return True
+            vk = pynput_key_to_vk(key)
+            if vk is None:
+                return True
+            self._linux_tracker.update_from_vk(vk, is_press=True)
+            self._passive_unsuppressed_key = True
+            try:
+                self.handle_vk_event(msg=WM_KEYDOWN, vk_code=vk)
+            finally:
+                self._passive_unsuppressed_key = False
+            return True
+        except Exception as exc:
+            if self._log:
+                self._log.record_hook_error(f"Ngoại lệ trong bộ nhận phím Linux (press): {exc}")
+            return True
+
+    def _linux_on_release(self, key: object) -> bool:
+        """Bộ nhận sự kiện nhả phím trên Linux (X11 XRecord / uinput)."""
+        try:
+            if self._linux_tracker.is_injecting:
+                return True
+            vk = pynput_key_to_vk(key)
+            if vk is None:
+                return True
+            self._linux_tracker.update_from_vk(vk, is_press=False)
+            self.handle_vk_event(msg=WM_KEYUP, vk_code=vk)
+            return True
+        except Exception as exc:
+            if self._log:
+                self._log.record_hook_error(f"Ngoại lệ trong bộ nhận phím Linux (release): {exc}")
             return True
 
     def _win32_event_filter(self, msg: int, data) -> bool:

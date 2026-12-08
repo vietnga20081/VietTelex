@@ -51,6 +51,17 @@ def get_default_app_data_dir(force_portable: bool = False) -> Path:
             # Không có quyền ghi tại thư mục cài đặt -> tự động chuyển an toàn về %APPDATA%
             pass
 
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / "VietTelex"
+
+    if sys.platform.startswith("linux"):
+        xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg_cfg:
+            return Path(xdg_cfg) / "VietTelex"
+        return Path.home() / ".config" / "VietTelex"
+
     appdata = os.environ.get("APPDATA")
     if appdata:
         return Path(appdata) / "VietTelex"

@@ -14,13 +14,17 @@ AppProfileService – Quản lý cấu hình thông minh theo từng ứng dụn
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 from dataclasses import asdict, dataclass, replace
 import os
 from pathlib import Path
 import sys
 import threading
 from typing import Dict, List, Optional, Set, Tuple
+
+if sys.platform == "win32":
+    from ctypes import wintypes
+
+from core.linux_backend import linux_list_running_window_processes
 
 from services.logging_service import LoggingService
 from services.privacy_service import PrivacyService
@@ -36,11 +40,11 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 def normalize_exe_name(raw_name: str) -> str:
-    """Chuẩn hóa đường dẫn hoặc tên tệp về dạng tên `.exe` chữ thường (vd: 'code.exe')."""
-    cleaned = (raw_name or "").strip().strip('"').strip("'")
+    """Chuẩn hóa đường dẫn (Windows hoặc POSIX) hoặc tên tiến trình về khóa chuẩn `<tên>.exe` chữ thường."""
+    cleaned = (raw_name or "").strip().strip('"').strip("'").replace("\\", "/")
     if not cleaned:
         return ""
-    name = Path(cleaned).name.lower()
+    name = cleaned.split("/")[-1].lower()
     if name and "." not in name:
         name = f"{name}.exe"
     return name
@@ -48,9 +52,11 @@ def normalize_exe_name(raw_name: str) -> str:
 
 def list_running_window_processes() -> List[str]:
     """
-    Liệt kê tên các tệp `.exe` của những cửa sổ đang hiển thị trên phiên Windows hiện tại.
-    Hoàn toàn KHÔNG gọi `GetWindowText` (không đọc tiêu đề hay nội dung cửa sổ).
+    Liệt kê tên các tiến trình ứng dụng đang chạy trên phiên hiện tại (Windows hoặc Linux).
+    Hoàn toàn KHÔNG đọc tiêu đề hay nội dung văn bản bên trong cửa sổ.
     """
+    if sys.platform.startswith("linux"):
+        return linux_list_running_window_processes()
     if sys.platform != "win32":
         return []
 

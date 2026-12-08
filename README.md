@@ -80,15 +80,32 @@ VietTelex 2.0 tuân thủ nguyên tắc **Privacy-by-Design**:
 
 ---
 
-## Cài đặt & Chạy từ Mã nguồn
+## Cài đặt & Chạy từ Mã nguồn (Windows & Linux)
 
 ### 1. Yêu cầu môi trường
-- Windows 10 hoặc Windows 11 (64-bit)
-- Python 3.11+ (khuyến nghị **Python 3.13**)
+- **Windows**: Windows 10 hoặc Windows 11 (64-bit)
+- **Linux**: Ubuntu 22.04/24.04+, Debian 12+, Linux Mint, Fedora (X11 hoặc Wayland; khuyến nghị cài thêm `xdotool` trên X11 hoặc `wtype` trên Wayland)
+- Python 3.11+ (khuyến nghị **Python 3.12 / 3.13**)
 
 ```powershell
 pip install -r requirements.txt
 ```
+
+### 2. Cài đặt Nhanh trên Linux (`.deb`, Portable `.tar.gz` hoặc Script 1 lệnh)
+
+```bash
+# Cách 1: Cài gói chuẩn Debian / Ubuntu / Linux Mint (.deb từ GitHub Releases)
+sudo apt install ./viettelex_2.0.0_amd64.deb xdotool
+
+# Cách 2: Cài đặt User-mode (không cần quyền root) từ gói Portable hoặc mã nguồn
+chmod +x scripts/install_linux.sh
+./scripts/install_linux.sh
+
+# Khởi chạy ứng dụng sau khi cài:
+viettelex
+```
+- Trên Linux, cấu hình & dữ liệu được lưu chuẩn XDG tại `~/.config/VietTelex/` và tự khởi động qua `~/.config/autostart/viettelex.desktop`.
+- Để tự biên dịch gói `.deb` và `.tar.gz` trên máy Linux: chạy `python3 build_linux.py` (hoặc đẩy lên GitHub để pipeline `.github/workflows/build-release.yml` tự động biên dịch sẵn cho cả Linux & Windows).
 
 ### 2. Chạy ứng dụng
 

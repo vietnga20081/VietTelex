@@ -12,11 +12,13 @@ Nhiệm vụ (Mốc 1 + Mốc 2):
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
 from pathlib import Path
 import sys
 from typing import Callable, Dict, Optional
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
@@ -29,6 +31,11 @@ from core.keyboard_service import (
     VK_SPACE,
     VK_TAB,
     win32_send_ctrl_v,
+)
+from core.linux_backend import (
+    linux_get_external_foreground_window,
+    linux_get_process_from_window,
+    linux_restore_window_focus,
 )
 from services.analytics_service import AnalyticsService
 from services.app_profile_service import AppProfileService, ResolvedAppDecision
@@ -48,9 +55,11 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 def get_external_foreground_hwnd() -> int:
     """
-    Trả về `HWND` của cửa sổ đang active nếu nó KHÔNG thuộc tiến trình VietTelex hiện tại;
-    ngược lại trả về `0`.
+    Trả về mã cửa sổ (`HWND` trên Windows hoặc `Window ID` trên Linux X11) đang active
+    nếu nó KHÔNG thuộc tiến trình VietTelex hiện tại; ngược lại trả về `0`.
     """
+    if sys.platform.startswith("linux"):
+        return linux_get_external_foreground_window()
     if sys.platform != "win32":
         return 0
     try:
@@ -68,8 +77,12 @@ def get_external_foreground_hwnd() -> int:
 
 
 def get_process_exe_from_hwnd(hwnd: int) -> str:
-    """Lấy tên tệp `.exe` của cửa sổ `hwnd` qua `PROCESS_QUERY_LIMITED_INFORMATION` (không đọc nội dung cửa sổ)."""
-    if sys.platform != "win32" or not hwnd:
+    """Lấy tên tiến trình của cửa sổ `hwnd` (không đọc tiêu đề hay nội dung văn bản cửa sổ)."""
+    if not hwnd:
+        return ""
+    if sys.platform.startswith("linux"):
+        return linux_get_process_from_window(int(hwnd))
+    if sys.platform != "win32":
         return ""
     try:
         u32 = ctypes.windll.user32
@@ -94,11 +107,15 @@ def get_process_exe_from_hwnd(hwnd: int) -> str:
 
 
 def restore_window_focus(hwnd: int) -> None:
-    if sys.platform == "win32" and hwnd:
+    if not hwnd:
+        return
+    if sys.platform == "win32":
         try:
             ctypes.windll.user32.SetForegroundWindow(int(hwnd))
         except Exception:
             pass
+    elif sys.platform.startswith("linux"):
+        linux_restore_window_focus(int(hwnd))
 
 
 class _FeatureHotkeyBridge(QObject):
@@ -566,7 +583,7 @@ class FeatureCoordinator(QObject):
             if self._keyboard_service is None:
                 return
             if len(entry.content) > 600:
-                win32_send_ctrl_v()
+                self._keyboard_service.send_ctrl_v()
             else:
                 self._keyboard_service.enqueue_replacement(0, entry.content)
             self.analytics.record_clipboard_paste(len(entry.content))
@@ -631,7 +648,7 @@ class FeatureCoordinator(QObject):
             if self._keyboard_service is None:
                 return
             if len(text) > 600:
-                win32_send_ctrl_v()
+                self._keyboard_service.send_ctrl_v()
             else:
                 self._keyboard_service.enqueue_replacement(0, text)
 
